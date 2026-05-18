@@ -1,0 +1,21 @@
+---
+doc: |
+  UEFI smoke test
+  ===============
+
+  Boot ``boots-from.iso`` under QEMU with OVMF firmware (UEFI),
+  assert iPXE loads via the El Torito UEFI entry / GPT ESP,
+  the embedded chain script runs, and the failure-fallback
+  ``shell`` step takes over (the chain WILL fail because
+  ``bty-server`` isn't resolvable from QEMU's usermode network
+  -- the failure dropping us into the iPXE shell IS the success
+  signal).
+
+  Requires ``make build`` and OVMF firmware
+  (``/usr/share/OVMF/OVMF_CODE_4M.fd``, Debian package: ``ovmf``).
+
+steps:
+- name: qemu_smoke
+  uses: qemu_smoke
+  with:
+    firmware: uefi

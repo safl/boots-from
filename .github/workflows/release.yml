@@ -1,0 +1,197 @@
+name: Release
+
+# Pushing a ``v*`` tag runs:
+#   0. ``check-not-published``  - aborts before any artefact is
+#                                 rebuilt if PyPI already has the
+#                                 tag's version. Releases are
+#                                 immutable: re-tagging would
+#                                 silently drift GH-release assets
+#                                 and the pre-baked ISO away from
+#                                 the wheel on PyPI.
+#   1. ``test``                 - pre-commit + pytest matrix.
+#   2. ``build-wheel``  (gated) - uv build of wheel + sdist.
+#   3. ``bake-iso``     (gated) - builds the pre-baked
+#                                 ``boots-from-bty.iso`` (chain
+#                                 URL ``http://bty-server/boot``)
+#                                 by invoking the CLI on a Linux
+#                                 runner with iPXE's build deps
+#                                 installed. The ISO matches what
+#                                 the README's "Pre-baked release"
+#                                 section documents.
+#   4. ``attach-to-release``    - downloads the wheel + sdist +
+#                                 ISO and attaches them to the
+#                                 GitHub release at the tag.
+#   5. ``publish-pypi`` (last)  - trusted publishing of the wheel
+#                                 + sdist. Strictly gated on every
+#                                 prior job succeeding so PyPI
+#                                 never sees a half-baked release.
+#
+# ``workflow_dispatch`` runs test + build-wheel + bake-iso only -
+# a smoke run with no PyPI publish, useful for verifying the bake
+# pipeline against ``main`` without minting a release.
+#
+# First publish (claiming the boots-from name) requires a one-time
+# PyPI setup: register a Pending Publisher on https://pypi.org for:
+#   PyPI Project Name:  boots-from
+#   Owner:              safl
+#   Repository:         boots-from
+#   Workflow filename:  release.yml
+#   Environment name:   pypi
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  check-not-published:
+    name: Refuse to release a version PyPI already has
+    runs-on: ubuntu-latest
+    steps:
+      - name: Abort if PyPI already has this version
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          echo "Checking PyPI for boots-from==${version}..."
+          payload=$(curl -sfL "https://pypi.org/pypi/boots-from/json" || true)
+          if [ -z "${payload}" ]; then
+            echo "PyPI has no project named boots-from yet; first publish."
+            exit 0
+          fi
+          if echo "$payload" | python3 -c "import sys, json; d = json.load(sys.stdin); sys.exit(0 if '${version}' in d.get('releases', {}) else 1)"; then
+            echo "::error::PyPI already has boots-from==${version}. Refusing to re-release."
+            exit 1
+          fi
+          echo "OK: PyPI does not have boots-from==${version} yet."
+
+  test:
+    name: Test (pytest ${{ matrix.python }})
+    needs: check-not-published
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        python: ["3.11", "3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v8.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - run: uv sync --all-extras
+      - run: uv run pre-commit run --all-files --show-diff-on-failure
+      - run: uv run pytest
+
+  build-wheel:
+    name: Build wheel + sdist
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v8.1.0
+        with:
+          python-version: "3.12"
+      - run: uv build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  bake-iso:
+    name: Bake pre-baked boots-from-bty.iso
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install iPXE build + hybrid-ISO pack dependencies
+        # boots-from's preflight probes every $PATH tool, every
+        # isolinux file path, and /usr/include/lzma.h. The list
+        # below is exactly what those probes need:
+        #   build-essential        gcc + make + binutils
+        #   perl                   iPXE's build scripts
+        #   liblzma-dev            iPXE's xz compression
+        #   xorriso                hybrid-ISO pack
+        #   mtools                 ESP image (mformat/mmd/mcopy)
+        #   isolinux               BIOS El Torito (isolinux.bin, isohdpfx.bin)
+        #   syslinux-common        ldlinux.c32 (isolinux 6.x runtime)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            git \
+            build-essential \
+            perl \
+            xorriso \
+            isolinux \
+            syslinux-common \
+            mtools \
+            liblzma-dev
+
+      - uses: astral-sh/setup-uv@v8.1.0
+        with:
+          python-version: "3.12"
+      - run: uv sync --all-extras
+
+      - name: Bake ISO with the bty-default chain URL
+        # The pre-baked release that the README documents: chain URL
+        # ``http://bty-server/boot``. Operators set LAN DNS to
+        # resolve ``bty-server`` to their appliance and skip the
+        # local rebuild for the common case.
+        run: |
+          uv run boots-from http://bty-server/boot
+          mv boots-from.iso boots-from-bty.iso
+          ls -lh boots-from-bty.iso
+          file boots-from-bty.iso
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: iso
+          path: boots-from-bty.iso
+          if-no-files-found: error
+
+  attach-to-release:
+    name: Attach artefacts to GitHub release
+    needs: [build-wheel, bake-iso]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          name: dist
+          path: dist/
+      - uses: actions/download-artifact@v6
+        with:
+          name: iso
+          path: ./
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*
+            boots-from-bty.iso
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+
+  publish-pypi:
+    # Last job in the chain: gated on every prior step succeeding
+    # so PyPI -- which is permanent -- only sees an artefact that
+    # passed tests, baked cleanly, and attached to the GitHub
+    # release.
+    name: Publish to PyPI
+    needs: [test, build-wheel, bake-iso, attach-to-release]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1

@@ -1,0 +1,19 @@
+---
+doc: |
+  BIOS smoke test
+  ===============
+
+  Boot ``boots-from.iso`` under QEMU with SeaBIOS firmware,
+  assert iPXE loads, the embedded chain script runs, and the
+  failure-fallback ``shell`` step takes over (the chain WILL
+  fail because ``bty-server`` isn't resolvable from QEMU's
+  usermode network -- the failure dropping us into the iPXE
+  shell IS the success signal).
+
+  Requires ``make build`` to have run.
+
+steps:
+- name: qemu_smoke
+  uses: qemu_smoke
+  with:
+    firmware: bios

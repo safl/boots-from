@@ -1,0 +1,62 @@
+# Smoke-test config: boot boots-from.iso under QEMU (BIOS + UEFI)
+# and assert iPXE loads, runs the embedded script, and falls into
+# the shell after the chain attempt fails (the chain WILL fail in
+# this synthetic environment because ``bty-server`` isn't
+# resolvable; the failure dropping us into the shell is exactly
+# the success signal).
+#
+# Usage (via Makefile):
+#   make smoke               # runs both smoke-bios and smoke-uefi
+#   make smoke-bios
+#   make smoke-uefi
+#
+# Or directly:
+#   cijoe tasks/smoke-bios.yaml -c configs/smoke.toml --monitor
+
+[cijoe.workflow]
+fail_fast = true
+
+[smoke]
+# QEMU binary path. The custom /opt/qemu install is preferred when
+# present; the script falls back to PATH if this path doesn't exist.
+qemu_bin = "/opt/qemu/bin/qemu-system-x86_64"
+
+# OVMF firmware (UEFI). Debian ships 4M variants under /usr/share/OVMF/.
+# Loaded as a split pair: CODE is read-only firmware, VARS is the
+# per-guest writable boot-variable store. Loading CODE alone leaves
+# OVMF unable to write boot variables and it may never reach BDS.
+# The non-secboot, non-MS-signed pair is the right default -- iPXE
+# isn't signed with Microsoft's UEFI CA, so secboot variants would
+# refuse to load it.
+ovmf_code = "/usr/share/OVMF/OVMF_CODE_4M.fd"
+ovmf_vars = "/usr/share/OVMF/OVMF_VARS_4M.fd"
+
+# Guest RAM. iPXE itself fits in a few MiB; 256 MiB gives headroom
+# for the OVMF firmware + chain-attempt buffers without being wasteful.
+memory_mib = 256
+
+# Wall-clock cap per boot. Generous -- BIOS path typically completes
+# in <15s, UEFI in <25s. 90s avoids flakiness on a loaded host.
+timeout_seconds = 90
+
+# Markers asserted on the QEMU serial console. All must appear
+# within ``timeout_seconds`` for the smoke test to pass.
+
+[[smoke.markers]]
+key = "ipxe-banner"
+needle = "iPXE"
+# Proves the firmware loaded iPXE from the ISO.
+
+[[smoke.markers]]
+key = "embedded-script-ran"
+needle = "Could not chain http://bty-server/boot"
+# Verbatim from the embedded script. Proves EMBED= worked and
+# the chain step was actually attempted (and failed, as expected
+# in this synthetic environment with no bty-server in reach).
+
+[[smoke.markers]]
+key = "shell-fallback"
+needle = "iPXE>"
+# The interactive iPXE shell prompt -- proves the ``shell``
+# fallback in the embed script took over rather than freezing
+# or rebooting in a loop.
